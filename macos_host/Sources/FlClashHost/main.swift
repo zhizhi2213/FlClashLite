@@ -1,0 +1,3 @@
+import FlClashHostCore
+
+MenuBarApp.run()
