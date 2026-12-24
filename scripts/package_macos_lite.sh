@@ -10,12 +10,17 @@ BUNDLE_DIR="$DIST_DIR/${APP_NAME}.app"
 UI_APP_PATH=""
 SKIP_FLUTTER_BUILD=0
 PREBUILT_CORE_APP=""
+BUILD_DMG=1
 FLUTTER_BIN="${FLUTTER_BIN:-flutter}"
 
 PUBSPEC_BACKUP=""
+DMG_STAGING=""
 cleanup() {
   if [[ -n "$PUBSPEC_BACKUP" && -f "$PUBSPEC_BACKUP" ]]; then
     mv -f "$PUBSPEC_BACKUP" "$ROOT_DIR/pubspec.yaml"
+  fi
+  if [[ -n "$DMG_STAGING" && -d "$DMG_STAGING" ]]; then
+    rm -rf "$DMG_STAGING"
   fi
 }
 trap cleanup EXIT
@@ -37,6 +42,7 @@ Options:
   --prebuilt-core <app-path> Reuse FlClashCore/dylib/CA bundle from an installed FlClash.app
                              (e.g. /Applications/FlClash.app) and skip compiling Concord Core
   --skip-flutter-build       Skip running 'flutter build macos --release'
+  --no-dmg                   Only assemble the .app bundle without creating a .dmg
   -h, --help                 Show this help message
 EOF
 }
@@ -56,6 +62,10 @@ while [[ $# -gt 0 ]]; do
       SKIP_FLUTTER_BUILD=1
       shift
       ;;
+    --no-dmg)
+      BUILD_DMG=0
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -68,7 +78,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-echo "==> [1/4] Building FlClashHost (release)..."
+echo "==> [1/5] Building FlClashHost (release)..."
 (cd "$HOST_DIR" && swift build -c release)
 HOST_BIN="$HOST_DIR/.build/release/FlClashHost"
 if [[ ! -x "$HOST_BIN" ]]; then
@@ -76,7 +86,7 @@ if [[ ! -x "$HOST_BIN" ]]; then
   exit 1
 fi
 
-echo "==> [2/4] Locating or building patched FlClashUI.app..."
+echo "==> [2/5] Locating or building patched FlClashUI.app..."
 BUILT_UI_APP="$ROOT_DIR/build/macos/Build/Products/Release/FlClash.app"
 if [[ -z "$UI_APP_PATH" ]]; then
   if [[ "$SKIP_FLUTTER_BUILD" -eq 0 ]]; then
@@ -124,7 +134,7 @@ if [[ ! -d "$UI_APP_PATH" ]]; then
   exit 1
 fi
 
-echo "==> [3/4] Assembling $BUNDLE_DIR..."
+echo "==> [3/5] Assembling $BUNDLE_DIR..."
 rm -rf "$BUNDLE_DIR"
 mkdir -p \
   "$BUNDLE_DIR/Contents/MacOS" \
@@ -205,7 +215,25 @@ cat > "$BUNDLE_DIR/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-echo "==> [4/4] Applying ad-hoc codesign..."
+echo "==> [4/5] Applying ad-hoc codesign..."
 codesign --force --deep --sign - "$BUNDLE_DIR" >/dev/null 2>&1 || true
 
-echo "Done! Packaged bundle: $BUNDLE_DIR"
+if [[ "$BUILD_DMG" -eq 1 ]]; then
+  ARCH="$(uname -m)"
+  DMG_PATH="$DIST_DIR/${APP_NAME}-macos-${ARCH}.dmg"
+  echo "==> [5/5] Creating DMG installer at $DMG_PATH..."
+  DMG_STAGING="$(mktemp -d)"
+  ditto "$BUNDLE_DIR" "$DMG_STAGING/${APP_NAME}.app"
+  ln -s /Applications "$DMG_STAGING/Applications"
+  rm -f "$DMG_PATH"
+  hdiutil create \
+    -volname "$APP_NAME" \
+    -srcfolder "$DMG_STAGING" \
+    -ov \
+    -format UDZO \
+    "$DMG_PATH" >/dev/null
+  echo "Done! Packaged bundle: $BUNDLE_DIR"
+  echo "Done! Packaged DMG:    $DMG_PATH"
+else
+  echo "Done! Packaged bundle: $BUNDLE_DIR"
+fi

@@ -32,7 +32,7 @@ FlClashLite.app
 cd macos_host && swift test
 ```
 
-一键构建单包 `dist/FlClashLite.app`（如果本机已安装官方 `/Applications/FlClash.app`，可加 `--prebuilt-core` 跳过重编 Concord Core 与 Go 依赖）：
+一键构建单包 `dist/FlClashLite.app` 及安装镜像 `dist/FlClashLite-macos-arm64.dmg`（如果本机已安装官方 `/Applications/FlClash.app`，可加 `--prebuilt-core` 跳过重编 Concord Core 与 Go 依赖；加 `--no-dmg` 可仅生成 `.app`）：
 
 ```bash
 flutter config --enable-macos-arm64-only
