@@ -67,6 +67,10 @@ class AppPath {
   }
 
   String get corePath {
+    final override = Platform.environment['FLCLASH_LITE_CORE_PATH'];
+    if (override != null && override.isNotEmpty) {
+      return override;
+    }
     return join(executableDirPath, '$coreFileName$executableExtension');
   }
 

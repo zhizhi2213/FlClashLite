@@ -6,6 +6,7 @@ import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/launch.dart';
 import 'package:fl_clash/common/tray.dart';
 import 'package:fl_clash/common/window.dart';
+import 'package:fl_clash/core/desktop/host_broker.dart';
 import 'package:fl_clash/database/database.dart';
 import 'package:fl_clash/database/migration.dart';
 import 'package:fl_clash/enum/enum.dart';
@@ -164,7 +165,8 @@ class Bootstrap {
     unawaited(
       autoLaunch?.updateStatus(_container.read(appSettingProvider).autoLaunch),
     );
-    if (!_container.read(appSettingProvider).silentLaunch) {
+    if (HostBrokerClient.isEnabled ||
+        !_container.read(appSettingProvider).silentLaunch) {
       unawaited(window?.show());
     } else {
       unawaited(window?.hide());

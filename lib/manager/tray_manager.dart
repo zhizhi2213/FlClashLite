@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/tray.dart';
 import 'package:fl_clash/common/window.dart';
+import 'package:fl_clash/core/desktop/host_broker.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/providers/action.dart';
 import 'package:fl_clash/providers/app.dart';
@@ -28,6 +29,9 @@ class _TrayManagerState extends ConsumerState<TrayManager> {
   @override
   void initState() {
     super.initState();
+    if (HostBrokerClient.isEnabled) {
+      return;
+    }
     _subscription = Tray.instance.events.listen(_handleTrayEvent);
     ref.listenManual(trayStateProvider, (_, _) => _requestUpdate());
     ref.listenManual(loadedLocaleProvider, (prev, next) {

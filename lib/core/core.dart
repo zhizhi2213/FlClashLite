@@ -8,6 +8,7 @@ export 'api/proxy_book.dart';
 export 'api/proxy_worker.dart';
 export 'backend.dart';
 export 'controller.dart';
+export 'desktop/host_broker.dart';
 export 'desktop/model.dart';
 export 'error_message.dart';
 export 'l10n_labels.dart';

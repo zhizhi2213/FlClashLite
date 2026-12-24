@@ -163,6 +163,9 @@ class SetupAction extends _$SetupAction
 
   Future<void> initStatus() async {
     observeService();
+    if (HostBrokerClient.isEnabled && await _attachHostManagedCore()) {
+      return;
+    }
     if (_initialRun == null) await _restoreStatus();
     if (_initialRun == null) {
       await globalState.safeRun(() => applyProfile(force: true));
@@ -172,6 +175,32 @@ class SetupAction extends _$SetupAction
       joined = _initialRun;
       await joined;
     }
+  }
+
+  /// Re-attaches to a Core already configured or running under `FlClashHost`
+  /// without re-applying the profile (which would interrupt active traffic).
+  Future<bool> _attachHostManagedCore() async {
+    final EngineStatus status;
+    try {
+      status = await _core.api.engineStatus();
+    } catch (_) {
+      return false;
+    }
+    if (status.state != EngineState.running &&
+        status.state != EngineState.configured) {
+      return false;
+    }
+    if (status.state == EngineState.running) {
+      final run = RunRequest(phase: DispatchPhase.sent);
+      _runs.latest = run;
+      _confirm(clock.now());
+    } else {
+      _runs.latest = RunRequest(phase: DispatchPhase.stopped);
+      _confirm(null, show: false);
+    }
+    await ref.read(proxiesActionProvider.notifier).reloadGroups();
+    await ref.read(providersProvider.notifier).syncProviders();
+    return true;
   }
 
   Future<void> _restoreStatus() async {

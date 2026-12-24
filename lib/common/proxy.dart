@@ -6,6 +6,7 @@ import 'package:fl_clash/common/constant.dart';
 import 'package:fl_clash/common/dialog.dart';
 import 'package:fl_clash/common/print.dart';
 import 'package:fl_clash/common/system.dart';
+import 'package:fl_clash/core/desktop/host_broker.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart' show ProxyState;
 import 'package:fl_clash/ui/ui.dart' show BannerLevel;
@@ -151,9 +152,38 @@ Future<SystemProxyFailure?> _runProxyCommand(
   }
 }
 
+class _HostBrokerSystemProxy implements SystemProxy {
+  const _HostBrokerSystemProxy();
+
+  @override
+  Future<SystemProxyFailure?> start(
+    int port,
+    List<String> bypassDomain,
+    String? pacScript,
+  ) async {
+    final error = await HostBrokerClient.instance.setSystemProxy(
+      enabled: true,
+      port: port,
+      bypassDomain: bypassDomain,
+      pacScript: pacScript,
+    );
+    return error == null ? null : SystemProxyFailure(error);
+  }
+
+  @override
+  Future<SystemProxyFailure?> stop() async {
+    final error = await HostBrokerClient.instance.setSystemProxy(
+      enabled: false,
+    );
+    return error == null ? null : SystemProxyFailure(error);
+  }
+}
+
 final systemProxyQueue = system.isDesktop && !developerBuild
     ? SystemProxyQueue(
-        Platform.isLinux
+        HostBrokerClient.isEnabled
+            ? const _HostBrokerSystemProxy()
+            : Platform.isLinux
             ? const _LinuxSystemProxy()
             : const _NativeSystemProxy(),
       )

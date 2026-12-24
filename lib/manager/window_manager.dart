@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/launch.dart';
+import 'package:fl_clash/core/desktop/host_broker.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/config.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -111,6 +112,9 @@ class _WindowContainerState extends ConsumerState<WindowManager>
   void onWindowActivate() {
     super.onWindowActivate();
     unawaited(windowPort?.show());
+    if (HostBrokerClient.isEnabled) {
+      unawaited(HostBrokerClient.instance.notifyWindowVisible(true));
+    }
   }
 
   @override

@@ -10,6 +10,7 @@ import 'api/core_client.dart';
 import 'api/rpc_core_api.dart';
 import 'backend.dart';
 import 'desktop/helper_client.dart';
+import 'desktop/host_broker.dart';
 import 'desktop/launcher.dart';
 import 'desktop/lifecycle.dart';
 import 'desktop/model.dart';
@@ -32,7 +33,9 @@ class CoreService extends CoreBackend {
 
   factory CoreService._create() {
     final address = system.isWindows ? windowsPipeName : unixSocketPath;
-    final directLauncher = DirectCoreLauncher();
+    final CoreProcessLauncher directLauncher = HostBrokerClient.isEnabled
+        ? HostBrokerLauncher()
+        : DirectCoreLauncher();
 
     late final CoreClient client;
     late final CoreService service;
@@ -96,7 +99,12 @@ class CoreService extends CoreBackend {
   bool get bindsSessions => true;
 
   @override
-  Future<CoreLifecycleResult> restart() => _lifecycle.restart();
+  Future<CoreLifecycleResult> restart() async {
+    if (HostBrokerClient.isEnabled) {
+      await HostBrokerClient.instance.restartCore();
+    }
+    return _lifecycle.restart();
+  }
 
   @override
   Future<CoreLifecycleResult> close() {

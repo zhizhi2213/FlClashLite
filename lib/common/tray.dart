@@ -1,3 +1,4 @@
+import 'package:fl_clash/core/desktop/host_broker.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -97,7 +98,7 @@ class AppTray implements TrayPort {
     required Traffic traffic,
     required ProviderReader read,
   }) async {
-    if (_isShutDown) {
+    if (_isShutDown || HostBrokerClient.isEnabled) {
       return;
     }
     final imageMissing = await Tray.instance.show(
@@ -132,7 +133,7 @@ class AppTray implements TrayPort {
     required bool showTrayTitle,
     required Traffic traffic,
   }) async {
-    if (_isShutDown || !isMacOS) {
+    if (_isShutDown || !isMacOS || HostBrokerClient.isEnabled) {
       return;
     }
     await Tray.instance.setTitle(showTrayTitle ? traffic.trayTitle : '');

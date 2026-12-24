@@ -42,6 +42,9 @@ class SystemAction extends _$SystemAction {
   }
 
   Future<void> handleExit([bool needSave = true]) {
+    if (HostBrokerClient.isEnabled) {
+      return detachToLightweight(needSave: needSave);
+    }
     ref.read(runClockProvider.notifier).endFeedForExit();
     final coordinator = _exitCoordinator ??= SystemExitCoordinator(
       watchdogDuration: exitWatchdogDuration,
@@ -128,7 +131,32 @@ class SystemAction extends _$SystemAction {
     windowPort?.forceExit();
   }
 
+  /// Exits only the Flutter UI process while leaving `FlClashHost` and
+  /// `FlClashCore` (plus macOS system proxy) intact in lightweight mode.
+  Future<void> detachToLightweight({bool needSave = true}) {
+    ref.read(runClockProvider.notifier).endFeedForExit();
+    final coordinator = _exitCoordinator ??= SystemExitCoordinator(
+      watchdogDuration: exitWatchdogDuration,
+      restoreDeadline: const Duration(seconds: 2),
+      restoreSystemProxy: () async {},
+      closeWindow: () async => windowPort?.hide(),
+      closeCore: () => HostBrokerClient.instance.detach(),
+      exitApplication: exitApplication,
+    );
+    return coordinator.exit(cleanup: () => cleanupExitResources(needSave));
+  }
+
   Future<void> handleClose([bool exit = true]) async {
+    if (HostBrokerClient.isEnabled) {
+      if (HostBrokerClient.closeDetachesImmediately) {
+        await detachToLightweight();
+        return;
+      }
+      await _savePreferencesSafely();
+      await windowPort?.hide();
+      unawaited(HostBrokerClient.instance.notifyWindowVisible(false));
+      return;
+    }
     if (ref.read(appSettingProvider).minimizeOnExit || !exit) {
       if (system.isDesktop) {
         await _savePreferencesSafely();
