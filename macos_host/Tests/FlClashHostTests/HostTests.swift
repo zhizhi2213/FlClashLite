@@ -73,14 +73,13 @@ final class HostTests: XCTestCase {
         XCTAssertEqual(JsonRpcFrameCodec.inspectEventSub(in: Data(event.utf8)), 12)
     }
 
-    func testSessionSnapshotMergesSelectionsAndMode() throws {
+    func testSessionSnapshotMergesSelectionsWithoutPollutingHost() throws {
         let baseApply: [String: Any] = [
             "source": [
                 "compose": [
                     "selection": ["Proxy": "NodeA"],
                     "host": [
-                        "mode": "rule",
-                        "tun": ["enable": false],
+                        "externalController": "",
                     ],
                 ],
             ],
@@ -96,15 +95,100 @@ final class HostTests: XCTestCase {
         let compose = try XCTUnwrap(source["compose"] as? [String: Any])
         let selection = try XCTUnwrap(compose["selection"] as? [String: String])
         let host = try XCTUnwrap(compose["host"] as? [String: Any])
-        let tun = try XCTUnwrap(host["tun"] as? [String: Any])
 
         XCTAssertEqual(selection["Proxy"], "NodeB")
         XCTAssertEqual(selection["Streaming"], "JP-1")
-        XCTAssertEqual(host["mode"] as? String, "global")
-        XCTAssertEqual(tun["enable"] as? Bool, true)
+        XCTAssertNil(host["mode"], "mode must be applied via config.patch, not HostSettings")
+        XCTAssertNil(host["tun"], "tun must be applied via config.patch, not HostSettings")
 
         snap.mode = "direct"
         XCTAssertEqual(snap.mode, "direct")
+    }
+
+    /// Regression test for menu bar Start/Stop proxy toggling and clean full shutdown.
+    func testRealFlClashCoreToggleStartStopAndCleanShutdown() throws {
+        let corePath = "/Applications/FlClash.app/Contents/MacOS/FlClashCore"
+        guard FileManager.default.isExecutableFile(atPath: corePath) else {
+            throw XCTSkip("FlClashCore binary not present at \(corePath)")
+        }
+
+        let tmpDir = "/tmp/fcl-toggle-\(getpid())"
+        try? FileManager.default.removeItem(atPath: tmpDir)
+        try FileManager.default.createDirectory(atPath: tmpDir, withIntermediateDirectories: true)
+        let homeDir = "\(tmpDir)/home"
+        try FileManager.default.createDirectory(atPath: homeDir, withIntermediateDirectories: true)
+        let profilePath = "\(homeDir)/config.yaml"
+        try "mixed-port: 0\nmode: rule\nrules:\n  - MATCH,DIRECT\n".write(
+            toFile: profilePath,
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let storeDir = URL(fileURLWithPath: tmpDir).appendingPathComponent("store", isDirectory: true)
+        let broker = CoreBroker(
+            corePath: corePath,
+            runtimeDir: tmpDir,
+            store: SessionStore(baseDir: storeDir)
+        )
+        defer {
+            broker.shutdown()
+            try? FileManager.default.removeItem(atPath: tmpDir)
+        }
+
+        try broker.start(replayLastSession: false)
+        let corePid = broker.currentState().corePid
+        XCTAssertGreaterThan(corePid, 0)
+
+        // Initialize and apply a minimal valid profile.
+        _ = try broker.sendHostRpcSync(method: "core.init", params: ["home": homeDir], timeout: 10)
+        _ = try broker.sendHostRpcSync(
+            method: "config.apply",
+            params: ["source": ["whole": ["path": profilePath]]],
+            timeout: 15
+        )
+        broker.refreshRuntimeStateSync()
+        XCTAssertEqual(broker.currentState().engineState, "configured")
+
+        // 1. Start proxy via toggleEngineRunning()
+        let startExp = expectation(description: "start proxy")
+        var startOk = false
+        broker.toggleEngineRunning { ok in
+            startOk = ok
+            startExp.fulfill()
+        }
+        wait(for: [startExp], timeout: 10)
+        XCTAssertTrue(startOk)
+        XCTAssertEqual(broker.currentState().engineState, "running")
+
+        // 2. Stop proxy via toggleEngineRunning()
+        let stopExp = expectation(description: "stop proxy")
+        var stopOk = false
+        broker.toggleEngineRunning { ok in
+            stopOk = ok
+            stopExp.fulfill()
+        }
+        wait(for: [stopExp], timeout: 10)
+        XCTAssertTrue(stopOk)
+        XCTAssertEqual(broker.currentState().engineState, "configured")
+
+        // 3. Start proxy again via toggleEngineRunning()
+        let restartExp = expectation(description: "start proxy again")
+        var restartOk = false
+        broker.toggleEngineRunning { ok in
+            restartOk = ok
+            restartExp.fulfill()
+        }
+        wait(for: [restartExp], timeout: 10)
+        XCTAssertTrue(restartOk)
+        XCTAssertEqual(broker.currentState().engineState, "running")
+
+        // 4. Full shutdown must terminate FlClashCore cleanly and unlink host.sock quickly.
+        let t0 = Date()
+        broker.shutdown()
+        let elapsed = Date().timeIntervalSince(t0)
+        XCTAssertLessThan(elapsed, 2.5, "shutdown took too long: \(elapsed)s")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: broker.hostSocketPath))
+        XCTAssertNotEqual(kill(corePid, 0), 0, "FlClashCore PID \(corePid) still alive after shutdown")
     }
 
     /// End-to-end integration test against the real installed `FlClashCore` binary:

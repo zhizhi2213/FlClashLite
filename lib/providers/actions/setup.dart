@@ -203,6 +203,22 @@ class SetupAction extends _$SetupAction
     return true;
   }
 
+  /// Keeps the Flutter UI's start/stop state in sync when `FlClashHost`
+  /// toggles `engine.start` / `engine.stop` directly from the macOS menu bar.
+  void syncHostEngineState(EngineState state) {
+    if (!HostBrokerClient.isEnabled || !ref.read(initProvider)) {
+      return;
+    }
+    if (state == EngineState.running && !_clock.running) {
+      _runs.latest = RunRequest(phase: DispatchPhase.sent);
+      _confirm(clock.now());
+    } else if (state != EngineState.running && _clock.running) {
+      _runs.latest = RunRequest(phase: DispatchPhase.stopped);
+      _confirmedStart = null;
+      _setLocalRunning(false);
+    }
+  }
+
   Future<void> _restoreStatus() async {
     final previous = _runs.latest;
     final autoRun = ref.read(appSettingProvider).autoRun;

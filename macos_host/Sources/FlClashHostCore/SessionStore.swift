@@ -1,5 +1,37 @@
 import Foundation
 
+public enum HostLogger {
+    private static let lock = NSLock()
+    private static let logURL: URL = {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/FlClashLite", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("host.log")
+    }()
+
+    public static func log(_ message: String) {
+        let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(message)\n"
+        fputs(line, stderr)
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = line.data(using: .utf8) else { return }
+        if FileManager.default.fileExists(atPath: logURL.path) {
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: logURL.path),
+               let size = attrs[.size] as? UInt64, size > 1_048_576 {
+                try? data.write(to: logURL, options: .atomic)
+                return
+            }
+            if let handle = try? FileHandle(forWritingTo: logURL) {
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
+                try? handle.close()
+            }
+        } else {
+            try? data.write(to: logURL, options: .atomic)
+        }
+    }
+}
+
 public struct HostPreferences: Codable, Equatable {
     /// Minutes after closing the UI window before automatically exiting the UI into lightweight mode.
     /// `0` = immediately on window close; `-1` = manual only (never auto-enter).
@@ -51,8 +83,9 @@ public struct LastSessionSnapshot: Codable {
         self.systemProxyPacScript = systemProxyPacScript
     }
 
-    /// Merges the latest menu-bar/UI selections and mode into the cached `config.apply` params
-    /// before replaying on silent boot.
+    /// Merges the latest proxy group selections into the cached `config.apply` params.
+    /// Note: `mode` and `tun` are applied via a follow-up `config.patch` because Concord's
+    /// `HostSettings` only carries controller/credential fields.
     public func mergedApplyParams() -> [String: Any]? {
         guard let raw = applyParamsJSON,
               let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
@@ -69,15 +102,6 @@ public struct LastSessionSnapshot: Codable {
             mergedSelection[group] = proxy
         }
         inner["selection"] = mergedSelection
-
-        if var host = inner["host"] as? [String: Any] {
-            host["mode"] = mode
-            if var tun = host["tun"] as? [String: Any] {
-                tun["enable"] = tunEnabled
-                host["tun"] = tun
-            }
-            inner["host"] = host
-        }
         source[kind] = inner
         root["source"] = source
         return root

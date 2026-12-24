@@ -136,8 +136,8 @@ class SystemAction extends _$SystemAction {
   Future<void> detachToLightweight({bool needSave = true}) {
     ref.read(runClockProvider.notifier).endFeedForExit();
     final coordinator = _exitCoordinator ??= SystemExitCoordinator(
-      watchdogDuration: exitWatchdogDuration,
-      restoreDeadline: const Duration(seconds: 2),
+      watchdogDuration: const Duration(milliseconds: 1500),
+      restoreDeadline: const Duration(seconds: 1),
       restoreSystemProxy: () async {},
       closeWindow: () async => windowPort?.hide(),
       closeCore: () => HostBrokerClient.instance.detach(),

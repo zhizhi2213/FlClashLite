@@ -467,6 +467,9 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
 
   void _onEngineStatus(EngineStatus status) {
     ref.read(serviceFaultsProvider.notifier).value = status.faults;
+    if (HostBrokerClient.isEnabled) {
+      ref.read(setupActionProvider.notifier).syncHostEngineState(status.state);
+    }
     // Android attributes a failure to a run in the service observation. A raw engine event has no run ID.
     if (!system.isDesktop) return;
     final tunFault = status.faults

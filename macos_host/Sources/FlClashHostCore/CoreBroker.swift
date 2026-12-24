@@ -29,6 +29,20 @@ public struct BrokerRuntimeState {
     public init() {}
 }
 
+public struct CoreRpcError: Error, CustomStringConvertible {
+    public let method: String
+    public let message: String
+
+    public init(method: String, message: String) {
+        self.method = method
+        self.message = message
+    }
+
+    public var description: String {
+        "Core RPC \(method) failed: \(message)"
+    }
+}
+
 public protocol CoreBrokerDelegate: AnyObject {
     func brokerDidUpdateState(_ state: BrokerRuntimeState)
     func brokerDidReceiveOpenUIRequest()
@@ -58,6 +72,7 @@ public final class CoreBroker {
     private var coreFd: Int32 = -1
     private var hostServerFd: Int32 = -1
     private var stopped = false
+    private var engineToggleInProgress = false
 
     /// Cached JSON body of `core.hello`'s `result` object so UI attach gets an instant answer.
     private var cachedHelloResultJSON: Data?
@@ -120,11 +135,14 @@ public final class CoreBroker {
         lock.unlock()
 
         if hServer >= 0 {
+            Darwin.shutdown(hServer, SHUT_RDWR)
             close(hServer)
             unlink(hostSocketPath)
         }
         detachUIInternal(sendCancels: false)
-        systemProxy.restoreIfNeeded()
+        if systemProxy.isEnabled || store.loadSnapshot().systemProxyEnabled {
+            systemProxy.disableAll()
+        }
         stopCoreInternal()
     }
 
@@ -239,14 +257,19 @@ public final class CoreBroker {
         for (_, cb) in pending {
             cb(.failure(IpcError.eof))
         }
-        if fd >= 0 { close(fd) }
+        if fd >= 0 {
+            // SHUT_RDWR wakes any thread blocked in read(fd) and immediately sends EOF to FlClashCore.
+            Darwin.shutdown(fd, SHUT_RDWR)
+            close(fd)
+        }
         if sfd >= 0 {
+            Darwin.shutdown(sfd, SHUT_RDWR)
             close(sfd)
             unlink(coreSocketPath)
         }
         if let proc = proc, proc.isRunning {
             proc.terminate()
-            let deadline = Date().addingTimeInterval(2.0)
+            let deadline = Date().addingTimeInterval(1.5)
             while proc.isRunning && Date() < deadline {
                 usleep(20_000)
             }
@@ -258,60 +281,143 @@ public final class CoreBroker {
 
     // MARK: - Silent Boot Replay
 
-    private func replaySavedSessionIfPresent() {
+    @discardableResult
+    private func replaySavedConfigIfPresent() -> Bool {
         let snap = store.loadSnapshot()
         guard let initRaw = snap.initParamsJSON,
-              let initObj = try? JSONSerialization.jsonObject(with: initRaw) as? [String: Any] else {
-            return
+              let initObj = try? JSONSerialization.jsonObject(with: initRaw) as? [String: Any],
+              let applyParams = snap.mergedApplyParams() else {
+            return false
         }
         do {
-            _ = try sendHostRpcSync(method: "core.init", params: initObj, timeout: 15)
-            if let applyParams = snap.mergedApplyParams() {
-                _ = try sendHostRpcSync(method: "config.apply", params: applyParams, timeout: 30)
+            let st = fetchEngineStateSync()
+            if st == "created" {
+                _ = try sendHostRpcSync(method: "core.init", params: initObj, timeout: 15)
             }
-            if snap.engineRunning {
-                _ = try sendHostRpcSync(method: "engine.start", params: nil, timeout: 15)
-                if snap.systemProxyEnabled && snap.systemProxyPort > 0 {
-                    _ = systemProxy.apply(
-                        enabled: true,
-                        port: snap.systemProxyPort,
-                        bypassDomain: snap.systemProxyBypass,
-                        pacScript: snap.systemProxyPacScript
-                    )
-                }
+            _ = try sendHostRpcSync(method: "config.apply", params: applyParams, timeout: 30)
+            _ = try? sendHostRpcSync(
+                method: "config.patch",
+                params: [
+                    "mode": snap.mode,
+                    "tun": ["enable": snap.tunEnabled],
+                ],
+                timeout: 10
+            )
+            return true
+        } catch {
+            HostLogger.log("Silent config replay failed: \(error)")
+            return false
+        }
+    }
+
+    private func replaySavedSessionIfPresent() {
+        guard replaySavedConfigIfPresent() else { return }
+        let snap = store.loadSnapshot()
+        guard snap.engineRunning else { return }
+        do {
+            _ = try sendHostRpcSync(method: "engine.start", params: nil, timeout: 15)
+            lock.lock()
+            state.engineState = "running"
+            lock.unlock()
+            if snap.systemProxyEnabled && snap.systemProxyPort > 0 {
+                _ = systemProxy.apply(
+                    enabled: true,
+                    port: snap.systemProxyPort,
+                    bypassDomain: snap.systemProxyBypass,
+                    pacScript: snap.systemProxyPacScript
+                )
             }
         } catch {
-            fputs("[FlClashHost] Silent session replay failed: \(error)\n", stderr)
+            HostLogger.log("Silent engine.start replay failed: \(error)")
         }
+    }
+
+    private func fetchEngineStateSync() -> String {
+        guard let (reqId, resp) = try? sendHostRpcSyncWithId(method: "engine.state", params: nil, timeout: 5) else {
+            return currentState().engineState
+        }
+        sendHostNotification(method: "$/cancel", params: ["id": reqId])
+        if let obj = try? JSONSerialization.jsonObject(with: resp) as? [String: Any],
+           let result = obj["result"] as? [String: Any],
+           let snap = result["snapshot"] as? [String: Any],
+           let st = snap["state"] as? String {
+            return st
+        }
+        return currentState().engineState
     }
 
     // MARK: - Host High-Level Controls (called by MenuBar)
 
-    public func toggleEngineRunning() {
-        let running = currentState().engineState == "running"
+    public func toggleEngineRunning(completion: ((Bool) -> Void)? = nil) {
+        lock.lock()
+        if engineToggleInProgress {
+            lock.unlock()
+            return
+        }
+        engineToggleInProgress = true
+        lock.unlock()
+
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
+            defer {
+                self.lock.lock()
+                self.engineToggleInProgress = false
+                self.lock.unlock()
+            }
+            let liveState = self.fetchEngineStateSync()
+            let isCurrentlyRunning = (liveState == "running")
             do {
-                if running {
+                if isCurrentlyRunning {
                     _ = try self.sendHostRpcSync(method: "engine.stop", params: nil, timeout: 10)
-                    self.systemProxy.restoreIfNeeded()
+                    self.lock.lock()
+                    self.state.engineState = "configured"
+                    self.state.systemProxyEnabled = false
+                    self.lock.unlock()
+                    self.notifyStateChanged()
+
+                    self.systemProxy.disableAll()
                     self.store.updateSnapshot { $0.engineRunning = false }
+                    self.refreshRuntimeStateSync()
+                    completion?(true)
                 } else {
+                    if liveState != "configured" {
+                        guard self.replaySavedConfigIfPresent() else {
+                            HostLogger.log("Cannot start engine: no saved profile snapshot; opening UI")
+                            DispatchQueue.main.async {
+                                self.delegate?.brokerDidReceiveOpenUIRequest()
+                            }
+                            completion?(false)
+                            return
+                        }
+                    }
                     _ = try self.sendHostRpcSync(method: "engine.start", params: nil, timeout: 10)
+                    self.lock.lock()
+                    self.state.engineState = "running"
+                    self.lock.unlock()
+                    self.notifyStateChanged()
+
                     let snap = self.store.loadSnapshot()
                     self.store.updateSnapshot { $0.engineRunning = true }
-                    if snap.systemProxyEnabled && snap.systemProxyPort > 0 {
-                        _ = self.systemProxy.apply(
-                            enabled: true,
-                            port: snap.systemProxyPort,
-                            bypassDomain: snap.systemProxyBypass,
-                            pacScript: snap.systemProxyPacScript
-                        )
+                    if snap.systemProxyEnabled {
+                        let port = self.currentState().mixedPort > 0
+                            ? self.currentState().mixedPort
+                            : snap.systemProxyPort
+                        if port > 0 {
+                            _ = self.systemProxy.apply(
+                                enabled: true,
+                                port: port,
+                                bypassDomain: snap.systemProxyBypass,
+                                pacScript: snap.systemProxyPacScript
+                            )
+                        }
                     }
+                    self.refreshRuntimeStateSync()
+                    completion?(true)
                 }
-                self.refreshRuntimeStateSync()
             } catch {
-                fputs("[FlClashHost] toggleEngineRunning failed: \(error)\n", stderr)
+                HostLogger.log("toggleEngineRunning(\(isCurrentlyRunning ? "stop" : "start")) failed: \(error)")
+                self.refreshRuntimeStateSync()
+                completion?(false)
             }
         }
     }
@@ -556,7 +662,29 @@ public final class CoreBroker {
                 NSLocalizedDescriptionKey: "Core RPC \(method) timed out",
             ])
         }
-        return (reqId, try outcome.get())
+        let responseData = try outcome.get()
+        if let errMsg = extractRpcErrorMessage(responseData) {
+            throw CoreRpcError(method: method, message: errMsg)
+        }
+        return (reqId, responseData)
+    }
+
+    private func extractRpcErrorMessage(_ data: Data) -> String? {
+        let prefixLen = min(data.count, 512)
+        guard let head = String(data: data.subdata(in: 0..<prefixLen), encoding: .utf8),
+              head.contains("\"error\""),
+              !head.contains("\"result\"") else {
+            return nil
+        }
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let err = obj["error"] as? [String: Any] {
+            let msg = (err["message"] as? String) ?? "unknown rpc error"
+            if let dataObj = err["data"] as? [String: Any], let code = dataObj["code"] as? String {
+                return "[\(code)] \(msg)"
+            }
+            return msg
+        }
+        return "JSON-RPC error response"
     }
 
     private func startCoreReadLoop(fd: Int32, process: Process) {
@@ -776,6 +904,7 @@ public final class CoreBroker {
         lock.unlock()
 
         if fd >= 0 {
+            Darwin.shutdown(fd, SHUT_RDWR)
             close(fd)
         }
         if sendCancels {

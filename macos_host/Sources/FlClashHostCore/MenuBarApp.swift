@@ -48,7 +48,7 @@ public struct HostBundlePaths {
 
 /// Native macOS menu bar host (`LSUIElement`) that keeps `FlClashCore` alive continuously
 /// and spawns/terminates `FlClashUI.app` on demand for true zero-RAM lightweight mode.
-public final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, CoreBrokerDelegate {
+public final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CoreBrokerDelegate {
     private let paths = HostBundlePaths.resolve()
     private let store = SessionStore()
     private let systemProxy = SystemProxyManager()
@@ -59,13 +59,16 @@ public final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, CoreBrok
     )
 
     private var lockFd: Int32 = -1
-    private var statusItem: NSStatusItem!
+    private var statusItem: NSStatusItem?
     private var uiProcess: Process?
     private var autoLightweightTimer: Timer?
     private var latestState = BrokerRuntimeState()
     private var preferences = HostPreferences()
     private var sigtermSource: DispatchSourceSignal?
     private var sigintSource: DispatchSourceSignal?
+    private var isQuitting = false
+    private var isMenuOpen = false
+    private var pendingMenuRebuild = false
 
     public override init() {
         super.init()
@@ -107,8 +110,15 @@ public final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, CoreBrok
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
-        terminateUI(wait: true)
-        broker.shutdown()
+        if !isQuitting {
+            isQuitting = true
+            terminateUI(wait: true)
+            broker.shutdown()
+            releaseLock()
+        }
+    }
+
+    private func releaseLock() {
         if lockFd >= 0 {
             close(lockFd)
             lockFd = -1
@@ -169,7 +179,7 @@ public final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, CoreBrok
     }
 
     private func updateStatusIcon() {
-        guard let button = statusItem.button else { return }
+        guard let button = statusItem?.button else { return }
         let running = latestState.engineState == "running"
         let symbolName: String
         if !running {
@@ -192,8 +202,15 @@ public final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, CoreBrok
     }
 
     private func rebuildMenu() {
+        guard !isQuitting else { return }
         updateStatusIcon()
+        if isMenuOpen {
+            pendingMenuRebuild = true
+            return
+        }
+        pendingMenuRebuild = false
         let menu = NSMenu()
+        menu.delegate = self
         menu.autoenablesItems = false
 
         let running = latestState.engineState == "running"
@@ -306,11 +323,27 @@ public final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, CoreBrok
 
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "彻底退出 FlClash", action: #selector(menuQuitAll), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "彻底退出 FlClash", action: #selector(menuQuitAll), keyEquivalent: "")
         quitItem.target = self
         menu.addItem(quitItem)
 
-        statusItem.menu = menu
+        statusItem?.menu = menu
+    }
+
+    // MARK: - NSMenuDelegate
+
+    public func menuWillOpen(_ menu: NSMenu) {
+        isMenuOpen = true
+    }
+
+    public func menuDidClose(_ menu: NSMenu) {
+        isMenuOpen = false
+        if pendingMenuRebuild {
+            pendingMenuRebuild = false
+            DispatchQueue.main.async { [weak self] in
+                self?.rebuildMenu()
+            }
+        }
     }
 
     // MARK: - UI Process Management
@@ -375,7 +408,7 @@ public final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, CoreBrok
         // SIGTERM triggers Flutter's `detachToLightweight` so preferences & window geometry are saved.
         proc.terminate()
         if wait {
-            let deadline = Date().addingTimeInterval(2.5)
+            let deadline = Date().addingTimeInterval(1.2)
             while proc.isRunning && Date() < deadline {
                 usleep(20_000)
             }
@@ -435,7 +468,11 @@ public final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, CoreBrok
     @objc private func menuToggleSystemProxy() { broker.setSystemProxyEnabled(!latestState.systemProxyEnabled) }
     @objc private func menuToggleTun() { broker.setTunEnabled(!latestState.tunEnabled) }
     @objc private func menuRefresh() { broker.refreshRuntimeStateAsync() }
-    @objc private func menuQuitAll() { quitCompletely() }
+    @objc private func menuQuitAll() {
+        DispatchQueue.main.async { [weak self] in
+            self?.quitCompletely()
+        }
+    }
 
     @objc private func menuSelectMode(_ sender: NSMenuItem) {
         guard let mode = sender.representedObject as? String else { return }
@@ -461,10 +498,31 @@ public final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, CoreBrok
     }
 
     private func quitCompletely() {
+        guard !isQuitting else { return }
+        isQuitting = true
         cancelAutoLightweightTimer()
-        terminateUI(wait: true)
-        broker.shutdown()
-        NSApp.terminate(nil)
+
+        // Immediately hide status bar icon so user gets instant feedback.
+        if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+
+        // Hard watchdog guarantees the process always terminates even if a child hangs.
+        DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + 3.5) {
+            HostLogger.log("Shutdown watchdog fired; forcing exit(0)")
+            Darwin.exit(0)
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else {
+                Darwin.exit(0)
+            }
+            self.terminateUI(wait: true)
+            self.broker.shutdown()
+            self.releaseLock()
+            Darwin.exit(0)
+        }
     }
 
     private func showAlert(title: String, message: String) {
@@ -477,9 +535,12 @@ public final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, CoreBrok
 }
 
 public enum MenuBarApp {
+    private static var retainedDelegate: MenuBarAppDelegate?
+
     public static func run() {
         let app = NSApplication.shared
         let delegate = MenuBarAppDelegate()
+        retainedDelegate = delegate
         app.delegate = delegate
         app.run()
     }
