@@ -258,14 +258,23 @@ public final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDe
             menu.addItem(item)
         }
 
-        // Dynamic proxy groups
-        if !latestState.groups.isEmpty {
+        // Dynamic proxy groups (aligned with FlClash's `_shownGroups` and `trayGroupItemLimit = 100`)
+        let visibleGroups: [ProxyGroupSummary]
+        switch latestState.mode.lowercased() {
+        case "direct":
+            visibleGroups = []
+        case "global":
+            visibleGroups = latestState.groups
+        default: // "rule"
+            visibleGroups = latestState.groups.filter { !$0.hidden && $0.name != "GLOBAL" }
+        }
+        if !visibleGroups.isEmpty {
             menu.addItem(.separator())
-            for group in latestState.groups.prefix(20) {
+            for group in visibleGroups {
                 let title = group.now.map { "\(group.name)  [\($0)]" } ?? group.name
                 let groupItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
                 let sub = NSMenu()
-                for node in group.all.prefix(80) {
+                for node in group.all.prefix(100) {
                     let nodeItem = NSMenuItem(title: node, action: #selector(menuSelectProxy(_:)), keyEquivalent: "")
                     nodeItem.target = self
                     nodeItem.representedObject = [group.name, node]

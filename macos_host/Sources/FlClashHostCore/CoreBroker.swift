@@ -6,12 +6,14 @@ public struct ProxyGroupSummary: Equatable {
     public let type: String
     public let now: String?
     public let all: [String]
+    public let hidden: Bool
 
-    public init(name: String, type: String, now: String?, all: [String]) {
+    public init(name: String, type: String, now: String?, all: [String], hidden: Bool = false) {
         self.name = name
         self.type = type
         self.now = now
         self.all = all
+        self.hidden = hidden
     }
 }
 
@@ -553,11 +555,11 @@ public final class CoreBroker {
         var byName: [String: ProxyGroupSummary] = [:]
         for g in rawGroups {
             guard let name = g["name"] as? String else { continue }
-            if (g["hidden"] as? Bool) == true { continue }
+            let hidden = (g["hidden"] as? Bool) ?? false
             let type = (g["type"] as? String) ?? ""
             let now = g["now"] as? String
             let all = (g["all"] as? [String]) ?? []
-            byName[name] = ProxyGroupSummary(name: name, type: type, now: now, all: all)
+            byName[name] = ProxyGroupSummary(name: name, type: type, now: now, all: all, hidden: hidden)
         }
         var ordered: [ProxyGroupSummary] = []
         var seen = Set<String>()
